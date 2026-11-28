@@ -325,3 +325,55 @@ def test_google_config_endpoint(client, monkeypatch):
     r_on = client.get("/v1/auth/google-config")
     assert r_on.status_code == 200
     assert r_on.json() == {"enabled": True, "client_id": "cid-123.apps.googleusercontent.com"}
+
+
+def test_google_login_with_access_token(client, monkeypatch):
+    import httpx
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "google_client_ids", "cid-123.apps.googleusercontent.com")
+
+    class _FakeResponse:
+        def __init__(self, status_code: int, body: dict):
+            self.status_code = status_code
+            self._body = body
+
+        def json(self):
+            return self._body
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, params=None, headers=None):
+            if "tokeninfo" in url:
+                assert params == {"access_token": "ya29.fake-access-token"}
+                return _FakeResponse(
+                    200,
+                    {
+                        "azp": "cid-123.apps.googleusercontent.com",
+                        "aud": "cid-123.apps.googleusercontent.com",
+                        "email": "nhut64463@gmail.com",
+                        "email_verified": "true",
+                    },
+                )
+            if "userinfo" in url:
+                return _FakeResponse(200, {"name": "Trần Đình Nhựt"})
+            return _FakeResponse(404, {})
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeClient)
+    res = client.post("/v1/auth/google", json={"id_token": "ya29.fake-access-token"})
+    assert res.status_code == 200
+    tokens = res.json()
+    assert tokens["access_token"]
+    me = client.get("/v1/auth/me", headers={"Authorization": f"Bearer {tokens['access_token']}"})
+    assert me.status_code == 200
+    assert me.json()["email"] == "nhut64463@gmail.com"
+    assert me.json()["display_name"] == "Trần Đình Nhựt"

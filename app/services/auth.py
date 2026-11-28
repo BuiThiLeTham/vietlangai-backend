@@ -123,6 +123,17 @@ async def google_login(db: AsyncSession, body: GoogleIn) -> TokenOut:
             status_code=401,
             detail={"code": "invalid_google_token", "message": "Token Google không hợp lệ."},
         )
+    if not is_jwt and not payload.get("name"):
+        try:
+            async with httpx.AsyncClient(timeout=6.0) as client:
+                profile_res = await client.get(
+                    "https://www.googleapis.com/oauth2/v3/userinfo",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+            if profile_res.status_code == 200:
+                payload = {**payload, **profile_res.json()}
+        except httpx.HTTPError:
+            pass
     display = str(payload.get("name") or email.split("@")[0]).strip()[:120] or "Thành viên"
     user = await db.scalar(select(User).where(User.email == email))
     if user is None:
