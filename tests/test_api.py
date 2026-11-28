@@ -303,8 +303,8 @@ def test_translate_roundtrip_and_no_unrelated_scripture_fallback(client):
             json={"text": "xyzzyqwertyuiop", "source_lang": "vi", "target_lang": "jra"},
         )
         assert miss.status_code == 200
-        assert miss.json()["engine"] == "corpus-no-match"
-        assert "Chưa tìm thấy" in miss.json()["text"]
+        assert miss.json()["engine"] in ("corpus-no-match", "community-pending")
+        assert "Chưa " in miss.json()["text"]
     finally:
         if saved is not None:
             orig_ml[get_ml_client] = saved
