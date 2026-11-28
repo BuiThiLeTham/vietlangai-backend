@@ -236,3 +236,31 @@ def test_pull_contains_catalog(client):
     assert len(payload["lessons"]) == 10
     assert isinstance(payload["approved_contributions"], list)
     assert all(row["status"] == "approved" for row in payload["approved_contributions"])
+
+
+def test_translate_tts_endpoint(client, monkeypatch):
+    from app.services import translate as translate_service
+
+    captured: list[tuple[str, str]] = []
+
+    async def fake_fetch(client_http, tl: str, chunk: str) -> bytes:
+        captured.append((tl, chunk))
+        return b"ID3-fake-mp3"
+
+    translate_service._TTS_CACHE.clear()
+    monkeypatch.setattr(translate_service, "_fetch_tts_chunk", fake_fetch)
+
+    res = client.get("/v1/translate/tts", params={"lang": "rad", "text": "Kâo khăp ƀơ̆ng čhơ"})
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("audio/mpeg")
+    assert res.content == b"ID3-fake-mp3"
+    assert captured == [("vi", "Kâo khăp bơ̆ng chhơ")]
+
+    # Second identical call serves from cache without hitting upstream again.
+    res_cached = client.get("/v1/translate/tts", params={"lang": "rad", "text": "Kâo khăp ƀơ̆ng čhơ"})
+    assert res_cached.status_code == 200
+    assert len(captured) == 1
+
+    res_lao = client.get("/v1/translate/tts", params={"lang": "lao", "text": "ສະບາຍດີ"})
+    assert res_lao.status_code == 200
+    assert captured[-1][0] == "th"

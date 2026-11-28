@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_user, get_db, get_optional_user
@@ -55,6 +55,23 @@ async def translate_speech(
         file,
         source_lang=source_lang,
         target_lang=target_lang,
+    )
+
+
+@router.get("/tts")
+async def translate_tts(
+    text: str = Query(..., min_length=1, max_length=600),
+    lang: str = Query(default="vi", max_length=16),
+) -> Response:
+    audio, media_type = await translate_service.synthesize_tts(text, lang)
+    return Response(
+        content=audio,
+        media_type=media_type,
+        headers={
+            "Cache-Control": "public, max-age=86400",
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(len(audio)),
+        },
     )
 
 
