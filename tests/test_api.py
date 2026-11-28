@@ -10,8 +10,19 @@ def _auth(client, email="member@ngonsacviet.example.com"):
 def test_health_and_five_peoples(client):
     assert client.get("/health").json()["status"] == "ok"
     peoples = client.get("/v1/peoples").json()
-    assert {row["slug"] for row in peoples} == {"tay", "ede", "cham", "hmong", "jrai", "bahnar", "muong", "khmer"}
-    assert len(client.get("/v1/languages").json()) == 10
+    assert {row["slug"] for row in peoples} == {
+        "tay",
+        "ede",
+        "cham",
+        "hmong",
+        "jrai",
+        "bahnar",
+        "muong",
+        "khmer",
+        "hoa",
+        "lao",
+    }
+    assert len(client.get("/v1/languages").json()) == 12
 
 
 def test_register_refresh_rotation(client):
@@ -221,7 +232,7 @@ def test_contribution_is_reviewed_before_training_export(client):
 
 def test_pull_contains_catalog(client):
     payload = client.get("/v1/sync/pull").json()
-    assert len(payload["peoples"]) == 8
-    assert len(payload["lessons"]) == 8
+    assert len(payload["peoples"]) == 10
+    assert len(payload["lessons"]) == 10
     assert isinstance(payload["approved_contributions"], list)
     assert all(row["status"] == "approved" for row in payload["approved_contributions"])

@@ -90,7 +90,7 @@ def test_03_user_change_password(client):
 def test_04_05_06_catalog_languages_peoples_and_heritage(client):
     # Languages filter & detail
     ethnic_langs = client.get("/v1/languages", params={"role": "ethnic"}).json()
-    assert len(ethnic_langs) == 8
+    assert len(ethnic_langs) == 10
     searched_langs = client.get("/v1/languages", params={"q": "Tày"}).json()
     assert len(searched_langs) == 1
     assert searched_langs[0]["code"] == "tyz"
