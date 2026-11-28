@@ -310,3 +310,18 @@ def test_translate_roundtrip_and_no_unrelated_scripture_fallback(client):
             orig_ml[get_ml_client] = saved
         else:
             orig_ml.pop(get_ml_client, None)
+
+
+def test_google_config_endpoint(client, monkeypatch):
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "google_client_ids", "")
+    r_off = client.get("/v1/auth/google-config")
+    assert r_off.status_code == 200
+    assert r_off.json() == {"enabled": False, "client_id": ""}
+
+    monkeypatch.setattr(settings, "google_client_ids", "cid-123.apps.googleusercontent.com")
+    r_on = client.get("/v1/auth/google-config")
+    assert r_on.status_code == 200
+    assert r_on.json() == {"enabled": True, "client_id": "cid-123.apps.googleusercontent.com"}

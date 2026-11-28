@@ -73,6 +73,12 @@ async def login(db: AsyncSession, body: LoginIn) -> TokenOut:
     return await issue_tokens(db, user)
 
 
+def google_config() -> dict:
+    settings = get_settings()
+    ids = [item.strip() for item in settings.google_client_ids.split(",") if item.strip()]
+    return {"enabled": bool(ids), "client_id": ids[0] if ids else ""}
+
+
 async def google_login(db: AsyncSession, body: GoogleIn) -> TokenOut:
     settings = get_settings()
     allowed = {item.strip() for item in settings.google_client_ids.split(",") if item.strip()}
@@ -81,15 +87,23 @@ async def google_login(db: AsyncSession, body: GoogleIn) -> TokenOut:
             status_code=503,
             detail={
                 "code": "google_not_configured",
-                "message": "Đăng nhập Google chưa được cấu hình trên máy chủ.",
+                "message": "Đăng nhập Google chưa được cấu hình trên máy chủ (thiếu GOOGLE_CLIENT_IDS).",
             },
         )
+    token = body.id_token.strip()
+    is_jwt = token.count(".") == 2
     try:
         async with httpx.AsyncClient(timeout=12.0) as client:
-            response = await client.get(
-                "https://oauth2.googleapis.com/tokeninfo",
-                params={"id_token": body.id_token},
-            )
+            if is_jwt:
+                response = await client.get(
+                    "https://oauth2.googleapis.com/tokeninfo",
+                    params={"id_token": token},
+                )
+            else:
+                response = await client.get(
+                    "https://oauth2.googleapis.com/tokeninfo",
+                    params={"access_token": token},
+                )
     except httpx.HTTPError as exc:
         raise HTTPException(
             status_code=502,
@@ -101,9 +115,10 @@ async def google_login(db: AsyncSession, body: GoogleIn) -> TokenOut:
             detail={"code": "invalid_google_token", "message": "Token Google không hợp lệ."},
         )
     payload = response.json()
-    audience = str(payload.get("aud") or "")
+    audience = str(payload.get("aud") or payload.get("azp") or "")
     email = str(payload.get("email") or "").lower().strip()
-    if audience not in allowed or not email or payload.get("email_verified") not in (True, "true"):
+    email_verified = payload.get("email_verified") in (True, "true") or payload.get("verified_email") in (True, "true")
+    if audience not in allowed or not email or not email_verified:
         raise HTTPException(
             status_code=401,
             detail={"code": "invalid_google_token", "message": "Token Google không hợp lệ."},

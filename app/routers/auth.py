@@ -27,6 +27,11 @@ async def login(body: LoginIn, db: AsyncSession = Depends(get_db)) -> TokenOut:
     return await auth_service.login(db, body)
 
 
+@router.get("/google-config")
+async def google_config() -> dict:
+    return auth_service.google_config()
+
+
 @router.post("/google", response_model=TokenOut)
 async def google_login(body: GoogleIn, db: AsyncSession = Depends(get_db)) -> TokenOut:
     return await auth_service.google_login(db, body)
