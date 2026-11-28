@@ -8,7 +8,7 @@ from app.core.db import check_db_health, get_session, init_db, shutdown_db
 from app.core.exceptions import register_exception_handlers
 from app.core.rate_limit import RateLimitMiddleware
 from app.glossary_export import export_approved_glossary
-from app.routers import auth, catalog, community, learn, translate
+from app.routers import admin, auth, catalog, community, heritage_feed, learn, translate
 from app.seed import seed
 
 
@@ -44,6 +44,8 @@ def create_app() -> FastAPI:
     app.include_router(translate.router, prefix="/v1")
     app.include_router(learn.router, prefix="/v1")
     app.include_router(community.router, prefix="/v1")
+    app.include_router(heritage_feed.router, prefix="/v1")
+    app.include_router(admin.router, prefix="/v1")
 
     @app.get("/health")
     async def health() -> dict:
