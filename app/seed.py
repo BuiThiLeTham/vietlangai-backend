@@ -81,19 +81,53 @@ async def seed(session: AsyncSession) -> None:
         await _ensure_lesson(session, group, language, catalog["peoples"])
 
     settings = get_settings()
-    if settings.seed_demo_user and settings.app_env != "production":
-        demo = await session.scalar(select(User).where(User.email == settings.demo_email))
-        if demo is None:
-            session.add(
-                User(
-                    email=settings.demo_email,
-                    password_hash=hash_password(settings.demo_password),
-                    display_name=settings.demo_name,
-                    role="reviewer",
-                    created_at=datetime.now(timezone.utc),
-                )
+    if settings.app_env != "production":
+        if settings.seed_demo_user:
+            await _ensure_user(
+                session,
+                email=settings.demo_email,
+                password=settings.demo_password,
+                display_name=settings.demo_name,
+                role="reviewer",
             )
+        if settings.seed_admin_user:
+            await _ensure_user(
+                session,
+                email=settings.admin_email,
+                password=settings.admin_password,
+                display_name=settings.admin_name,
+                role="admin",
+            )
+        if settings.seed_mock_data:
+            from app.demo_seed import seed_demo_data
+
+            await seed_demo_data(session)
     await session.commit()
+
+
+async def _ensure_user(
+    session: AsyncSession,
+    *,
+    email: str,
+    password: str,
+    display_name: str,
+    role: str,
+) -> None:
+    row = await session.scalar(select(User).where(User.email == email.lower()))
+    if row is None:
+        session.add(
+            User(
+                email=email.lower(),
+                password_hash=hash_password(password),
+                display_name=display_name,
+                role=role,
+                created_at=datetime.now(timezone.utc),
+            )
+        )
+        return
+    row.role = role
+    row.display_name = display_name
+    # Keep password stable across reseeds so local demos stay loginable.
 
 
 async def _ensure_heritage(session: AsyncSession, group_id: str, slug: str) -> None:
