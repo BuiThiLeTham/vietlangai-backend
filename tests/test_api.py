@@ -264,3 +264,49 @@ def test_translate_tts_endpoint(client, monkeypatch):
     res_lao = client.get("/v1/translate/tts", params={"lang": "lao", "text": "ສະບາຍດີ"})
     assert res_lao.status_code == 200
     assert captured[-1][0] == "th"
+
+
+def test_translate_roundtrip_and_no_unrelated_scripture_fallback(client):
+    from app.integrations.ml_client import MlError
+    from app.services import translate as translate_service
+
+    translate_service._ROUNDTRIP_CACHE.clear()
+
+    # Forward neural call mocked via conftest FakeMl -> stores reverse roundtrip entry.
+    res_fwd = client.post(
+        "/v1/translate",
+        json={"text": "tôi yêu bạn quá đi", "source_lang": "vi", "target_lang": "tyz"},
+    )
+    assert res_fwd.status_code == 200
+    out_text = res_fwd.json()["text"]
+    res_bwd = client.post(
+        "/v1/translate",
+        json={"text": out_text, "source_lang": "tyz", "target_lang": "vi"},
+    )
+    assert res_bwd.status_code == 200
+    assert res_bwd.json()["route"] == "roundtrip-verified"
+    assert res_bwd.json()["text"] == "tôi yêu bạn quá đi"
+
+    # When no corpus token overlaps (e.g. gibberish in jra), never emit random unrelated verses.
+    orig_ml = client.app.dependency_overrides
+    from app.integrations.ml_client import get_ml_client
+
+    class RaisingMl:
+        async def translate(self, payload):
+            raise MlError(422, {"code": "model_not_ready"})
+
+    saved = orig_ml.get(get_ml_client)
+    orig_ml[get_ml_client] = lambda: RaisingMl()
+    try:
+        miss = client.post(
+            "/v1/translate",
+            json={"text": "xyzzyqwertyuiop", "source_lang": "vi", "target_lang": "jra"},
+        )
+        assert miss.status_code == 200
+        assert miss.json()["engine"] == "corpus-no-match"
+        assert "Chưa tìm thấy" in miss.json()["text"]
+    finally:
+        if saved is not None:
+            orig_ml[get_ml_client] = saved
+        else:
+            orig_ml.pop(get_ml_client, None)

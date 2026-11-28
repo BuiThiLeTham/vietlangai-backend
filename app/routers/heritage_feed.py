@@ -487,7 +487,7 @@ async def proxy_media(
     )
 
 
-def _load_public_pairs(target_lang: str, limit: int = 5000) -> list[tuple[str, str]]:
+def _load_public_pairs(target_lang: str, limit: int = 50000) -> list[tuple[str, str]]:
     if target_lang in _CORPUS_CACHE:
         return _CORPUS_CACHE[target_lang]
     csv_path = Path(__file__).resolve().parents[3] / "ai-model" / "data" / "public" / "pairs.csv"
@@ -509,6 +509,16 @@ def _load_public_pairs(target_lang: str, limit: int = 5000) -> list[tuple[str, s
                     break
     _CORPUS_CACHE[target_lang] = pairs
     return pairs
+
+
+def strip_corpus_annotations(text: str) -> str:
+    """Extract the primary sentence when a user swaps or pastes a corpus-lookup card."""
+    stripped = re.sub(r"\((?:Đối chiếu|Việt):[^)]*\)", " ", text)
+    if "•" in stripped:
+        lines = [line.strip().lstrip("•").strip() for line in stripped.splitlines() if line.strip()]
+        if lines:
+            stripped = lines[0]
+    return " ".join(stripped.split())
 
 
 def _tokens(text: str) -> set[str]:

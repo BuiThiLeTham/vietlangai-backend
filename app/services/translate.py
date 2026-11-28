@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.integrations.ml_client import MlClient, MlError
 from app.models import Contribution, Language, Lesson, Phrase, TranslationLog, User
-from app.routers.heritage_feed import _load_public_pairs, _tokens
+from app.routers.heritage_feed import _load_public_pairs, _tokens, strip_corpus_annotations
 from app.schemas.translate import TranslateIn
 from app.services.languages import require_known_language
 
@@ -18,6 +18,54 @@ MAX_BYTES = 8 * 1024 * 1024
 MAX_AUDIO_BYTES = 20 * 1024 * 1024
 _TTS_CACHE_LIMIT = 256
 _TTS_CACHE: OrderedDict[tuple[str, str], bytes] = OrderedDict()
+_ROUNDTRIP_CACHE_LIMIT = 2048
+_ROUNDTRIP_CACHE: OrderedDict[tuple[str, str, str], tuple[str, str]] = OrderedDict()
+_EDGE_PUNCT = ".!?…,:;\"'()[]{}"
+
+
+def _roundtrip_keys(text: str) -> tuple[str, ...]:
+    norm = " ".join(text.casefold().split())
+    stripped = norm.strip(_EDGE_PUNCT).strip()
+    if stripped and stripped != norm:
+        return (norm, stripped)
+    return (norm,) if norm else ()
+
+
+def _remember_roundtrip(src_lang: str, tgt_lang: str, src_text: str, result: dict) -> None:
+    if not src_lang or not tgt_lang or src_lang == "auto" or src_lang == tgt_lang:
+        return
+    engine = str(result.get("engine") or "")
+    out_text = str(result.get("text") or "").strip()
+    if (
+        not out_text
+        or engine in ("community-pending", "untrained", "corpus-no-match")
+        or result.get("route") in ("corpus-lookup", "already-target-lang")
+        or out_text.startswith("Chưa có câu ")
+        or out_text.startswith("Chưa tìm thấy câu ")
+    ):
+        return
+    primary_out = strip_corpus_annotations(out_text) or out_text
+    clean_src = strip_corpus_annotations(src_text) or src_text.strip()
+    if not clean_src or not primary_out:
+        return
+    for key_txt in _roundtrip_keys(primary_out):
+        key = (tgt_lang, src_lang, key_txt)
+        _ROUNDTRIP_CACHE[key] = (clean_src, engine)
+        _ROUNDTRIP_CACHE.move_to_end(key)
+    while len(_ROUNDTRIP_CACHE) > _ROUNDTRIP_CACHE_LIMIT:
+        _ROUNDTRIP_CACHE.popitem(last=False)
+
+
+def _lookup_roundtrip(src_lang: str, tgt_lang: str, text: str) -> tuple[str, str] | None:
+    if not src_lang or not tgt_lang or src_lang == "auto" or src_lang == tgt_lang:
+        return None
+    for key_txt in _roundtrip_keys(text):
+        key = (src_lang, tgt_lang, key_txt)
+        hit = _ROUNDTRIP_CACHE.get(key)
+        if hit is not None:
+            _ROUNDTRIP_CACHE.move_to_end(key)
+            return hit
+    return None
 
 _TTS_LANG_MAP = {
     "vi": "vi",
@@ -276,7 +324,7 @@ async def _corpus_fallback_response(
     source_lang: str,
     target_lang: str,
 ) -> dict:
-    clean = text.strip()
+    clean = strip_corpus_annotations(text) or text.strip()
     eff_source = "vi" if source_lang == "auto" and target_lang != "vi" else source_lang
     ethnic = target_lang if eff_source == "vi" else eff_source
     from_vi = eff_source == "vi"
@@ -327,10 +375,12 @@ async def _corpus_fallback_response(
         }
 
     norm = " ".join(clean.casefold().split())
+    norm_stripped = norm.strip(_EDGE_PUNCT).strip()
     for vi_t, native_t in candidates:
         src_cmp = vi_t if from_vi else native_t
         out_val = native_t if from_vi else vi_t
-        if " ".join(src_cmp.casefold().split()) == norm:
+        cmp_norm = " ".join(src_cmp.casefold().split())
+        if cmp_norm == norm or (norm_stripped and cmp_norm.strip(_EDGE_PUNCT).strip() == norm_stripped):
             return {
                 "text": out_val,
                 "source_lang": eff_source,
@@ -339,6 +389,71 @@ async def _corpus_fallback_response(
                 "route": "corpus-exact",
                 "engine": "verified-corpus",
                 "warnings": ["Khớp chính xác từ kho câu song ngữ đã xác minh."],
+                "steps": [],
+            }
+
+    # If the user swapped direction without clearing Tiếng Việt input, preserve clarity instead of guessing.
+    if not from_vi and target_lang == "vi":
+        for vi_t, _ in candidates:
+            vi_norm = " ".join(vi_t.casefold().split())
+            if vi_norm == norm or (norm_stripped and vi_norm.strip(_EDGE_PUNCT).strip() == norm_stripped):
+                return {
+                    "text": vi_t,
+                    "source_lang": eff_source,
+                    "target_lang": target_lang,
+                    "detected_lang": "vi",
+                    "route": "already-target-lang",
+                    "engine": "verified-corpus",
+                    "warnings": [
+                        f"Đầu vào đang ở Tiếng Việt — giữ nguyên câu Tiếng Việt (đổi chiều Việt → {lang_label} nếu bạn muốn dịch sang tiếng dân tộc)."
+                    ],
+                    "steps": [],
+                }
+
+    # Try greedy verified phrase composition for short everyday expressions.
+    phrase_map: dict[tuple[str, ...], str] = {}
+    for vi_t, native_t in candidates:
+        src_cmp = vi_t if from_vi else native_t
+        out_val = native_t if from_vi else vi_t
+        words = tuple(w.strip(_EDGE_PUNCT) for w in src_cmp.casefold().split() if w.strip(_EDGE_PUNCT))
+        if 1 <= len(words) <= 6 and len(out_val.split()) <= 10:
+            prev = phrase_map.get(words)
+            if prev is None or len(out_val) < len(prev):
+                phrase_map[words] = out_val.strip()
+
+    in_words = [w.strip(_EDGE_PUNCT) for w in clean.split() if w.strip(_EDGE_PUNCT)]
+    if in_words and len(in_words) <= 14:
+        lower_words = [w.casefold() for w in in_words]
+        composed_parts: list[str] = []
+        matched_words = 0
+        idx = 0
+        while idx < len(lower_words):
+            hit_span = 0
+            hit_text = ""
+            for span in range(min(6, len(lower_words) - idx), 0, -1):
+                chunk = tuple(lower_words[idx : idx + span])
+                if chunk in phrase_map:
+                    hit_span = span
+                    hit_text = phrase_map[chunk]
+                    break
+            if hit_span > 0:
+                composed_parts.append(hit_text)
+                matched_words += hit_span
+                idx += hit_span
+            else:
+                composed_parts.append(in_words[idx])
+                idx += 1
+        if matched_words >= max(1, int(len(in_words) * 0.6)) and any(len(w) >= 2 for w in in_words):
+            return {
+                "text": " ".join(composed_parts),
+                "source_lang": eff_source,
+                "target_lang": target_lang,
+                "detected_lang": eff_source if source_lang == "auto" else None,
+                "route": "corpus-phrase",
+                "engine": "verified-corpus",
+                "warnings": [
+                    f"Ghép cụm từ từ kho {lang_label} đã xác minh ({matched_words}/{len(in_words)} từ); có thể cần rà soát ngữ pháp cả câu."
+                ],
                 "steps": [],
             }
 
@@ -351,7 +466,21 @@ async def _corpus_fallback_response(
         if overlap > 0:
             scored.append((overlap, -len(src_cmp), src_cmp, out_val))
     scored.sort(reverse=True)
-    picks = scored[:2] if scored else [(0, 0, c[0] if from_vi else c[1], c[1] if from_vi else c[0]) for c in candidates[:2]]
+    if not scored:
+        return {
+            "text": f"Chưa tìm thấy câu {lang_label} khớp ngữ cảnh cho đoạn này trong {len(candidates):,} cặp câu đã xác minh.",
+            "source_lang": eff_source,
+            "target_lang": target_lang,
+            "detected_lang": eff_source if source_lang == "auto" else None,
+            "route": "corpus-lookup",
+            "engine": "corpus-no-match",
+            "warnings": [
+                f"Không có câu {lang_label} tương đồng trong kho xác minh (hệ thống không ghép ngẫu nhiên câu khác nghĩa)."
+            ],
+            "steps": [],
+        }
+
+    picks = scored[:2]
     rendered = "\n".join(f"• {out_val}\n  (Đối chiếu: {src_cmp})" for _, _, src_cmp, out_val in picks)
     return {
         "text": rendered,
@@ -375,23 +504,45 @@ async def translate_text(
 ) -> dict:
     await require_known_language(db, body.source_lang, allow_auto=True)
     await require_known_language(db, body.target_lang, allow_auto=True)
+    clean_input = strip_corpus_annotations(body.text) or body.text.strip()
+
+    if (rt := _lookup_roundtrip(body.source_lang, body.target_lang, clean_input)) is not None:
+        orig_text, orig_engine = rt
+        result = {
+            "text": orig_text,
+            "source_lang": body.source_lang,
+            "target_lang": body.target_lang,
+            "detected_lang": None,
+            "route": "roundtrip-verified",
+            "engine": orig_engine,
+            "warnings": ["Đối chứng dịch ngược khớp với câu gốc đã dịch trước đó."],
+            "steps": [],
+        }
+        await log_translation(db, user, "text", body.text, result)
+        return result
+
+    payload = {"text": clean_input, "source_lang": body.source_lang, "target_lang": body.target_lang}
     try:
-        result = await ml.translate(body.model_dump())
+        result = await ml.translate(payload)
     except MlError as exc:
         if body.source_lang == "auto" and body.target_lang != "vi" and exc.status in (400, 422):
             try:
                 result = await ml.translate(
-                    {"text": body.text, "source_lang": "vi", "target_lang": body.target_lang}
+                    {"text": clean_input, "source_lang": "vi", "target_lang": body.target_lang}
                 )
             except MlError as retry_exc:
                 if retry_exc.status in (400, 422):
-                    result = await _corpus_fallback_response(db, body.text, body.source_lang, body.target_lang)
+                    result = await _corpus_fallback_response(db, clean_input, body.source_lang, body.target_lang)
                 else:
                     raise ml_error(retry_exc) from retry_exc
         elif exc.status in (400, 422):
-            result = await _corpus_fallback_response(db, body.text, body.source_lang, body.target_lang)
+            result = await _corpus_fallback_response(db, clean_input, body.source_lang, body.target_lang)
         else:
             raise ml_error(exc) from exc
+
+    eff_src = result.get("source_lang") or body.source_lang
+    eff_tgt = result.get("target_lang") or body.target_lang
+    _remember_roundtrip(eff_src, eff_tgt, clean_input, result)
     await log_translation(db, user, "text", body.text, result)
     return result
 
