@@ -21,8 +21,11 @@ def test_health_and_five_peoples(client):
         "khmer",
         "hoa",
         "lao",
+        "thai",
+        "quang-dong",
+        "shan",
     }
-    assert len(client.get("/v1/languages").json()) == 12
+    assert len(client.get("/v1/languages").json()) == 15
 
 
 def test_register_refresh_rotation(client):
@@ -232,8 +235,8 @@ def test_contribution_is_reviewed_before_training_export(client):
 
 def test_pull_contains_catalog(client):
     payload = client.get("/v1/sync/pull").json()
-    assert len(payload["peoples"]) == 10
-    assert len(payload["lessons"]) == 10
+    assert len(payload["peoples"]) == 13
+    assert len(payload["lessons"]) == 13
     assert isinstance(payload["approved_contributions"], list)
     assert all(row["status"] == "approved" for row in payload["approved_contributions"])
 
@@ -264,6 +267,14 @@ def test_translate_tts_endpoint(client, monkeypatch):
     res_lao = client.get("/v1/translate/tts", params={"lang": "lao", "text": "ສະບາຍດີ"})
     assert res_lao.status_code == 200
     assert captured[-1][0] == "th"
+
+    res_tha = client.get("/v1/translate/tts", params={"lang": "tha", "text": "สวัสดี"})
+    assert res_tha.status_code == 200
+    assert captured[-1][0] == "th"
+
+    res_yue = client.get("/v1/translate/tts", params={"lang": "yue", "text": "你好"})
+    assert res_yue.status_code == 200
+    assert captured[-1][0] == "zh-TW"
 
 
 def test_translate_roundtrip_and_no_unrelated_scripture_fallback(client):

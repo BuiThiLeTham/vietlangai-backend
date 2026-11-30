@@ -73,6 +73,9 @@ _TTS_LANG_MAP = {
     "khm": "km",
     "zho": "zh-CN",
     "lao": "th",
+    "tha": "th",
+    "yue": "zh-TW",
+    "shn": "my",
     "tyz": "vi",
     "rad": "vi",
     "bdq": "vi",
@@ -106,7 +109,7 @@ def _clean_tts_text(text: str, lang: str) -> str:
     stripped = re.sub(r"\((?:Đối chiếu|Việt):[^)]*\)", " ", text)
     stripped = re.sub(r"[•\r\n]+", ". ", stripped)
     collapsed = " ".join(stripped.split()).strip(" .")
-    if lang not in ("vi", "en", "khm", "zho", "lao"):
+    if lang not in ("vi", "en", "khm", "zho", "lao", "tha", "yue", "shn"):
         collapsed = collapsed.translate(_TTS_CHAR_REPLACE)
     return collapsed[:550]
 

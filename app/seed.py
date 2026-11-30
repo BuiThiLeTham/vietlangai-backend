@@ -27,6 +27,12 @@ FAMILY_POOL = [
 SCRIPT_LABELS = {
     "Latn": "Latin",
     "Cham": "Akhar Thrah (Cham)",
+    "Khmr": "Chữ Khmer (Khmr)",
+    "Hans": "Chữ Hán giản thể (Hans)",
+    "Hant": "Chữ Hán phồn thể (Hant)",
+    "Laoo": "Chữ Lào (Laoo)",
+    "Thai": "Chữ Thái (Thai)",
+    "Mymr": "Chữ Shan/Myanmar (Mymr)",
 }
 SCRIPT_POOL = ["Latin", "Akhar Thrah (Cham)", "Chữ Thái", "Chữ Nôm"]
 
