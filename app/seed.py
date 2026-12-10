@@ -176,8 +176,47 @@ async def _ensure_lesson(session, group: EthnicGroup, language: dict, peoples: l
         )
         session.add(lesson)
         await session.flush()
-        # Quiz items are generated later from verified Phrase flashcards
-        # (see scripts/seed_vocab_quizzes.py). Do not invent trivia here.
+        # Bootstrap catalog quizzes so Learn/CI work out of the box.
+        # Prefer replacing these later via scripts/seed_vocab_quizzes.py
+        # (verified Phrase flashcards) when phrase data is available.
+        await _add_question(
+            session,
+            lesson_id,
+            f"{group.slug}:family",
+            f"{group.name_vi} nói ngôn ngữ thuộc họ nào?",
+            f"Which family does the language of the {group.name_en} belong to?",
+            language["family"],
+            language["family"],
+            [item for item in FAMILY_POOL if item != language["family"]],
+            "Họ ngôn ngữ được ghi trong hồ sơ dân tộc.",
+            "The family is stored on the people profile.",
+        )
+        script_label = SCRIPT_LABELS.get(language["script"], language["script"])
+        await _add_question(
+            session,
+            lesson_id,
+            f"{group.slug}:script",
+            f"Chữ viết đang theo dõi cho {language['name_vi']} là gì?",
+            f"Which writing system is tracked for {language['name_en']}?",
+            script_label,
+            script_label,
+            [item for item in SCRIPT_POOL if item != script_label],
+            language["orthography"],
+            language["orthography"],
+        )
+        other_regions = [item["region_vi"] for item in peoples if item["slug"] != group.slug][:3]
+        await _add_question(
+            session,
+            lesson_id,
+            f"{group.slug}:region",
+            f"{group.name_vi} sinh sống chủ yếu ở đâu?",
+            f"Where do the {group.name_en} mainly live?",
+            group.region_vi,
+            group.region_en,
+            other_regions,
+            group.region_vi,
+            group.region_en,
+        )
 
 
 async def _add_question(
