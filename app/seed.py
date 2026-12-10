@@ -176,6 +176,9 @@ async def _ensure_lesson(session, group: EthnicGroup, language: dict, peoples: l
         )
         session.add(lesson)
         await session.flush()
+        # Bootstrap catalog quizzes so Learn/CI work out of the box.
+        # Prefer replacing these later via scripts/seed_vocab_quizzes.py
+        # (verified Phrase flashcards) when phrase data is available.
         await _add_question(
             session,
             lesson_id,
