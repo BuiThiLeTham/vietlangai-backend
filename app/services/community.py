@@ -115,7 +115,7 @@ async def list_mine(db: AsyncSession, user: User) -> list[dict]:
             select(Contribution).where(Contribution.user_id == user.id).order_by(Contribution.created_at.desc())
         )
     ).all()
-    return [contribution_out(row) for row in rows]
+    return [contribution_out(row, contributor_name=user.display_name) for row in rows]
 
 
 async def list_queue(
@@ -124,11 +124,18 @@ async def list_queue(
     status: str,
     language_code: str | None,
 ) -> list[dict]:
-    query = select(Contribution).where(Contribution.status == status)
+    query = (
+        select(Contribution, User.display_name)
+        .join(User, User.id == Contribution.user_id)
+        .where(Contribution.status == status)
+    )
     if language_code:
         query = query.where(Contribution.language_code == language_code)
-    rows = (await db.scalars(query.order_by(Contribution.created_at))).all()
-    return [contribution_out(row) for row in rows]
+    rows = (await db.execute(query.order_by(Contribution.created_at.desc()))).all()
+    return [
+        contribution_out(contribution, contributor_name=display_name)
+        for contribution, display_name in rows
+    ]
 
 
 async def review_contribution(
