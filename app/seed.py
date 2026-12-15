@@ -1,16 +1,18 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.security import hash_password
+from app.learn_seed_data import CURATED_CULTURE_QUIZZES, CURATED_LESSON_PHRASES
 from app.models import (
     EthnicGroup,
     HeritageItem,
     Language,
     Lesson,
+    Phrase,
     QuizChoice,
     QuizQuestion,
     User,
@@ -217,6 +219,34 @@ async def _ensure_lesson(session, group: EthnicGroup, language: dict, peoples: l
             group.region_vi,
             group.region_en,
         )
+    # Remove ugly legacy placeholder phrases if present and seed verified lesson phrases idempotently.
+    await session.execute(
+        delete(Phrase).where(
+            Phrase.lesson_id == lesson_id,
+            Phrase.native_text.like("bản ghi bài học%"),
+        )
+    )
+    existing_native = set(
+        (await session.scalars(select(Phrase.native_text).where(Phrase.lesson_id == lesson_id))).all()
+    )
+    for native_text, vi_text, en_text, source in CURATED_LESSON_PHRASES.get(language["code"], []):
+        if native_text in existing_native:
+            continue
+        session.add(
+            Phrase(
+                id=sid(f"phrase:{lesson_id}:{native_text}"),
+                lesson_id=lesson_id,
+                native_text=native_text,
+                vi_text=vi_text,
+                en_text=en_text,
+                verified=True,
+                source=source,
+            )
+        )
+    for suffix, p_vi, p_en, c_vi, c_en, dist, e_vi, e_en in CURATED_CULTURE_QUIZZES.get(language["code"], []):
+        q_key = f"{group.slug}:{suffix}"
+        if await session.get(QuizQuestion, sid(f"question:{q_key}")) is None:
+            await _add_question(session, lesson_id, q_key, p_vi, p_en, c_vi, c_en, dist, e_vi, e_en)
 
 
 async def _add_question(

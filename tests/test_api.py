@@ -149,7 +149,7 @@ def test_lesson_hides_answer_key(client):
     scored = client.post(f"/v1/lessons/{lessons[0]['id']}/quiz", json={"answers": []})
     assert scored.status_code == 200
     assert scored.json()["score"] == 0
-    assert scored.json()["total"] == 3
+    assert scored.json()["total"] == 5
 
 
 def test_contribution_rejects_english_pair(client):

@@ -188,7 +188,7 @@ def test_10_11_learning_quiz_and_progress_tracking(client):
     ]
     scored = client.post(f"/v1/lessons/{lesson_id}/quiz", headers=headers, json={"answers": answers})
     assert scored.status_code == 200
-    assert scored.json()["total"] == 3
+    assert scored.json()["total"] == 5
 
     progress = client.get("/v1/lessons/progress/me", headers=headers)
     assert progress.status_code == 200
