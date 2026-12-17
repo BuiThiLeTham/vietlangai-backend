@@ -14,13 +14,16 @@ from app.core.security import (
     refresh_lookup,
     verify_password,
 )
-from app.models import RefreshToken, User
+from app.models import FeedbackMessage, RefreshToken, User
 from app.schemas.auth import (
     ChangePasswordIn,
+    FeedbackIn,
     GoogleIn,
     LoginIn,
+    ProfileUpdateIn,
     RefreshIn,
     RegisterIn,
+    SessionOut,
     TokenOut,
     UserOut,
 )
@@ -33,7 +36,12 @@ def bad_login() -> HTTPException:
     )
 
 
-async def issue_tokens(session: AsyncSession, user: User) -> TokenOut:
+async def issue_tokens(
+    session: AsyncSession,
+    user: User,
+    *,
+    user_agent: str | None = None,
+) -> TokenOut:
     access, expires_in = create_access_token(user.id)
     refresh, digest, expires_at = create_refresh_token(user.id)
     session.add(
@@ -41,13 +49,20 @@ async def issue_tokens(session: AsyncSession, user: User) -> TokenOut:
             user_id=user.id,
             token_hash=digest,
             expires_at=expires_at,
+            created_at=datetime.now(timezone.utc),
+            user_agent=(user_agent or "")[:255] or None,
         )
     )
     await session.commit()
     return TokenOut(access_token=access, refresh_token=refresh, expires_in=expires_in)
 
 
-async def register(db: AsyncSession, body: RegisterIn) -> TokenOut:
+async def register(
+    db: AsyncSession,
+    body: RegisterIn,
+    *,
+    user_agent: str | None = None,
+) -> TokenOut:
     existing = await db.scalar(select(User).where(User.email == body.email.lower()))
     if existing is not None:
         raise HTTPException(
@@ -63,14 +78,19 @@ async def register(db: AsyncSession, body: RegisterIn) -> TokenOut:
     )
     db.add(user)
     await db.flush()
-    return await issue_tokens(db, user)
+    return await issue_tokens(db, user, user_agent=user_agent)
 
 
-async def login(db: AsyncSession, body: LoginIn) -> TokenOut:
+async def login(
+    db: AsyncSession,
+    body: LoginIn,
+    *,
+    user_agent: str | None = None,
+) -> TokenOut:
     user = await db.scalar(select(User).where(User.email == body.email.lower()))
     if user is None or not verify_password(body.password, user.password_hash):
         raise bad_login()
-    return await issue_tokens(db, user)
+    return await issue_tokens(db, user, user_agent=user_agent)
 
 
 def google_config() -> dict:
@@ -79,7 +99,12 @@ def google_config() -> dict:
     return {"enabled": bool(ids), "client_id": ids[0] if ids else ""}
 
 
-async def google_login(db: AsyncSession, body: GoogleIn) -> TokenOut:
+async def google_login(
+    db: AsyncSession,
+    body: GoogleIn,
+    *,
+    user_agent: str | None = None,
+) -> TokenOut:
     settings = get_settings()
     allowed = {item.strip() for item in settings.google_client_ids.split(",") if item.strip()}
     if not allowed:
@@ -146,10 +171,15 @@ async def google_login(db: AsyncSession, body: GoogleIn) -> TokenOut:
         )
         db.add(user)
         await db.flush()
-    return await issue_tokens(db, user)
+    return await issue_tokens(db, user, user_agent=user_agent)
 
 
-async def refresh(db: AsyncSession, body: RefreshIn) -> TokenOut:
+async def refresh(
+    db: AsyncSession,
+    body: RefreshIn,
+    *,
+    user_agent: str | None = None,
+) -> TokenOut:
     try:
         user_id, digest = refresh_lookup(body.refresh_token)
     except Exception as exc:
@@ -179,7 +209,7 @@ async def refresh(db: AsyncSession, body: RefreshIn) -> TokenOut:
             status_code=401,
             detail={"code": "unauthorized", "message": "Phiên đăng nhập không hợp lệ."},
         )
-    return await issue_tokens(db, user)
+    return await issue_tokens(db, user, user_agent=user_agent)
 
 
 async def logout(db: AsyncSession, body: RefreshIn) -> None:
@@ -200,7 +230,128 @@ def user_out(user: User) -> UserOut:
         display_name=user.display_name,
         role=user.role,
         avatar_url=user.avatar_url,
+        bio=user.bio,
     )
+
+
+async def update_profile(db: AsyncSession, user: User, body: ProfileUpdateIn) -> UserOut:
+    if body.display_name is not None:
+        user.display_name = body.display_name.strip()
+    if body.bio is not None:
+        user.bio = body.bio.strip() or None
+    if body.email is not None:
+        email = str(body.email).lower().strip()
+        if email != user.email:
+            taken = await db.scalar(select(User).where(User.email == email, User.id != user.id))
+            if taken is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail={"code": "email_taken", "message": "Email đã được đăng ký."},
+                )
+            user.email = email
+    await db.commit()
+    await db.refresh(user)
+    return user_out(user)
+
+
+async def delete_account(db: AsyncSession, user: User) -> None:
+    from sqlalchemy import func
+
+    from app.models import Contribution, HeritagePost
+
+    contribs = await db.scalar(
+        select(func.count()).select_from(Contribution).where(Contribution.user_id == user.id)
+    ) or 0
+    posts = await db.scalar(
+        select(func.count()).select_from(HeritagePost).where(HeritagePost.author_id == user.id)
+    ) or 0
+    if contribs or posts:
+        # Soft-anonymize identity but keep public content attribution-safe.
+        user.display_name = "Tài khoản đã xoá"
+        user.email = f"deleted-{user.id[:8]}@removed.local"
+        user.avatar_url = None
+        user.bio = None
+        user.password_hash = hash_password(secrets.token_urlsafe(32))
+        now = datetime.now(timezone.utc)
+        tokens = (
+            await db.scalars(
+                select(RefreshToken).where(
+                    RefreshToken.user_id == user.id,
+                    RefreshToken.revoked_at.is_(None),
+                )
+            )
+        ).all()
+        for tok in tokens:
+            tok.revoked_at = now
+        await db.commit()
+        return
+
+    await db.delete(user)
+    await db.commit()
+
+
+async def list_sessions(db: AsyncSession, user: User, *, current_refresh: str | None) -> list[SessionOut]:
+    current_digest: str | None = None
+    if current_refresh:
+        try:
+            _, current_digest = refresh_lookup(current_refresh)
+        except Exception:
+            current_digest = None
+    rows = (
+        await db.scalars(
+            select(RefreshToken)
+            .where(RefreshToken.user_id == user.id, RefreshToken.revoked_at.is_(None))
+            .order_by(RefreshToken.expires_at.desc())
+        )
+    ).all()
+    out: list[SessionOut] = []
+    for row in rows:
+        created = row.created_at.isoformat() if row.created_at else None
+        out.append(
+            SessionOut(
+                id=row.id,
+                created_at=created,
+                expires_at=row.expires_at.isoformat(),
+                current=bool(current_digest and row.token_hash == current_digest),
+                user_agent=row.user_agent,
+            )
+        )
+    return out
+
+
+async def revoke_other_sessions(db: AsyncSession, user: User, *, current_refresh: str) -> int:
+    _, current_digest = refresh_lookup(current_refresh)
+    now = datetime.now(timezone.utc)
+    rows = (
+        await db.scalars(
+            select(RefreshToken).where(
+                RefreshToken.user_id == user.id,
+                RefreshToken.revoked_at.is_(None),
+            )
+        )
+    ).all()
+    revoked = 0
+    for row in rows:
+        if row.token_hash == current_digest:
+            continue
+        row.revoked_at = now
+        revoked += 1
+    await db.commit()
+    return revoked
+
+
+async def submit_feedback(db: AsyncSession, user: User | None, body: FeedbackIn) -> None:
+    db.add(
+        FeedbackMessage(
+            user_id=user.id if user else None,
+            category=(body.category or "feedback").strip().lower()[:32],
+            subject=body.subject.strip(),
+            body=body.body.strip(),
+            contact_email=str(body.contact_email).lower() if body.contact_email else (user.email if user else None),
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+    await db.commit()
 
 
 async def upload_avatar(
