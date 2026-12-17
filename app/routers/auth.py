@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, File, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_user, get_db
@@ -50,6 +50,22 @@ async def logout(body: RefreshIn, db: AsyncSession = Depends(get_db)) -> None:
 @router.get("/me", response_model=UserOut)
 async def me(user: User = Depends(get_current_user)) -> UserOut:
     return auth_service.user_out(user)
+
+
+@router.post("/avatar", response_model=UserOut)
+async def upload_avatar(
+    file: UploadFile = File(...),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> UserOut:
+    data = await file.read()
+    return await auth_service.upload_avatar(
+        db,
+        user,
+        image_bytes=data,
+        filename=file.filename,
+        content_type=file.content_type,
+    )
 
 
 @router.post("/change-password", status_code=204)

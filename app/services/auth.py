@@ -194,7 +194,67 @@ async def logout(db: AsyncSession, body: RefreshIn) -> None:
 
 
 def user_out(user: User) -> UserOut:
-    return UserOut(id=user.id, email=user.email, display_name=user.display_name, role=user.role)
+    return UserOut(
+        id=user.id,
+        email=user.email,
+        display_name=user.display_name,
+        role=user.role,
+        avatar_url=user.avatar_url,
+    )
+
+
+async def upload_avatar(
+    db: AsyncSession,
+    user: User,
+    *,
+    image_bytes: bytes,
+    filename: str | None,
+    content_type: str | None,
+) -> UserOut:
+    import base64
+    from app.integrations.telegram_storage import TelegramChannelStorage
+
+    allowed = {"image/jpeg", "image/png", "image/webp", "image/gif"}
+    mime = (content_type or "image/jpeg").split(";")[0].strip().lower()
+    if mime not in allowed:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "unsupported_media", "message": "Chỉ hỗ trợ ảnh JPG, PNG, WebP hoặc GIF."},
+        )
+    if not image_bytes or len(image_bytes) > 5 * 1024 * 1024:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "invalid_avatar", "message": "Ảnh đại diện không hợp lệ hoặc vượt quá 5 MB."},
+        )
+
+    storage = TelegramChannelStorage()
+    if storage.is_configured:
+        tg = await storage.publish_post(
+            post_id=f"avatar-{user.id}",
+            author_name=user.display_name,
+            people_slug=None,
+            title=f"Ảnh đại diện · {user.display_name}",
+            body="",
+            media_type="image",
+            media_bytes=image_bytes,
+            filename=filename or "avatar.jpg",
+            content_type=mime,
+            status="approved",
+        )
+        file_id = tg.get("file_id")
+        if not file_id:
+            raise HTTPException(
+                status_code=502,
+                detail={"code": "avatar_upload_failed", "message": "Không lưu được ảnh đại diện lên kho lưu trữ."},
+            )
+        user.avatar_url = f"/v1/heritage/media/{file_id}"
+    else:
+        b64 = base64.b64encode(image_bytes).decode("ascii")
+        user.avatar_url = f"data:{mime};base64,{b64}"
+
+    await db.commit()
+    await db.refresh(user)
+    return user_out(user)
 
 
 async def change_password(db: AsyncSession, user: User, body: ChangePasswordIn) -> None:

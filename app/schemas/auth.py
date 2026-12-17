@@ -37,3 +37,4 @@ class UserOut(BaseModel):
     email: EmailStr
     display_name: str
     role: str
+    avatar_url: str | None = None

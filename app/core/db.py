@@ -69,6 +69,11 @@ async def init_db(url: str) -> None:
     if url.startswith("sqlite") or (settings.auto_create_tables and settings.app_env.lower() != "production"):
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
+            if url.startswith("sqlite"):
+                cols = (await connection.execute(text("PRAGMA table_info(users)"))).fetchall()
+                col_names = {row[1] for row in cols}
+                if "avatar_url" not in col_names:
+                    await connection.execute(text("ALTER TABLE users ADD COLUMN avatar_url TEXT"))
 
 
 async def check_db_health() -> bool:
