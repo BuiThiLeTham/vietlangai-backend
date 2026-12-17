@@ -74,6 +74,14 @@ async def init_db(url: str) -> None:
                 col_names = {row[1] for row in cols}
                 if "avatar_url" not in col_names:
                     await connection.execute(text("ALTER TABLE users ADD COLUMN avatar_url TEXT"))
+                if "bio" not in col_names:
+                    await connection.execute(text("ALTER TABLE users ADD COLUMN bio TEXT"))
+                token_cols = (await connection.execute(text("PRAGMA table_info(refresh_tokens)"))).fetchall()
+                token_col_names = {row[1] for row in token_cols}
+                if "created_at" not in token_col_names:
+                    await connection.execute(text("ALTER TABLE refresh_tokens ADD COLUMN created_at DATETIME"))
+                if "user_agent" not in token_col_names:
+                    await connection.execute(text("ALTER TABLE refresh_tokens ADD COLUMN user_agent TEXT"))
 
 
 async def check_db_health() -> bool:
